@@ -10,10 +10,9 @@ const qstash = new Client({
 });
 
 const BOT_USER_TOKEN = process.env.BOT_USER_TOKEN || '';
+const BOT_CABANG_TOKEN = process.env.BOT_CABANG_TOKEN || '';
 const BOT_INVOICE_TOKEN = process.env.BOT_INVOICE_TOKEN || '';
 const ADMIN_IDS = [1837180242, 5935735649, 6334370319];
-const IS_BOT_CABANG = process.env.IS_BOT_CABANG === 'true';
-const BOT_TAG = IS_BOT_CABANG ? 'cabang' : 'main';
 const STATIC_QRIS_DATA = process.env.STATIC_QRIS_DATA || '';
 const STATIC_QRIS_IMAGE_URL = process.env.STATIC_QRIS_IMAGE_URL || '';
 
@@ -68,8 +67,8 @@ function generateDynamicQris(staticQris: string, amount: number): string {
   return payload + (crc & 0xFFFF).toString(16).toUpperCase().padStart(4, '0');
 }
 
-async function sendMessage(chatId: number, text: string, replyMarkup?: any) {
-  const url = `https://api.telegram.org/bot${BOT_USER_TOKEN}/sendMessage`;
+async function _sendMessage(chatId: number, text: string, replyMarkup?: any, botToken: string = BOT_USER_TOKEN) {
+  const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
   const body: any = { chat_id: chatId, text: text, parse_mode: 'HTML' };
   if (replyMarkup) body.reply_markup = replyMarkup;
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -84,16 +83,16 @@ async function sendInvoiceMessage(chatId: number, text: string, replyMarkup?: an
   return await res.json();
 }
 
-async function sendPhoto(chatId: number, photo: string, caption: string, replyMarkup?: any) {
-  const url = `https://api.telegram.org/bot${BOT_USER_TOKEN}/sendPhoto`;
+async function _sendPhoto(chatId: number, photo: string, caption: string, replyMarkup?: any, botToken: string = BOT_USER_TOKEN) {
+  const url = `https://api.telegram.org/bot${botToken}/sendPhoto`;
   const body: any = { chat_id: chatId, photo, caption, parse_mode: 'HTML' };
   if (replyMarkup) body.reply_markup = replyMarkup;
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   return await res.json();
 }
 
-async function editMessageText(chatId: number, messageId: number, text: string, replyMarkup?: any) {
-  const url = `https://api.telegram.org/bot${BOT_USER_TOKEN}/editMessageText`;
+async function _editMessageText(chatId: number, messageId: number, text: string, replyMarkup?: any, botToken: string = BOT_USER_TOKEN) {
+  const url = `https://api.telegram.org/bot${botToken}/editMessageText`;
   const body: any = { chat_id: chatId, message_id: messageId, text: text, parse_mode: 'HTML' };
   if (replyMarkup) body.reply_markup = replyMarkup;
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -110,11 +109,11 @@ async function editInvoiceMessageText(chatId: number, messageId: number, text: s
 }
 
 // --- RENDER LOGIC ---
-async function renderCatalog(chatId: number, messageId?: number, filterInStock: boolean = false) {
+async function _renderCatalog(chatId: number, messageId?: number, filterInStock: boolean = false, isBotCabang: boolean = false, botToken: string = BOT_USER_TOKEN) {
   const productsData = await redis.get('autoorder_products');
   let products = safeJsonParse<Product[]>(productsData, []);
   
-  if (IS_BOT_CABANG) {
+  if (isBotCabang) {
     products = products.filter((p: any) => p.isActiveBot2 !== false);
   }
 
@@ -149,7 +148,7 @@ async function renderCatalog(chatId: number, messageId?: number, filterInStock: 
   if (displayedProducts.length > 0) {
     displayedProducts.forEach((p: any) => {
       const currentStock = getProductStock(p, products);
-      const finalPrice = IS_BOT_CABANG ? (p.priceBot2 || p.price || 0) : (p.price || 0);
+      const finalPrice = isBotCabang ? (p.priceBot2 || p.price || 0) : (p.price || 0);
 
       let stockIndicator = '';
       if (currentStock > 1) {
@@ -172,34 +171,35 @@ async function renderCatalog(chatId: number, messageId?: number, filterInStock: 
   }
 
   if (messageId) {
-    await editMessageText(chatId, messageId, catalogText, catalogMarkup);
+    await _editMessageText(chatId, messageId, catalogText, catalogMarkup, botToken);
   } else {
-    await sendMessage(chatId, catalogText, catalogMarkup);
+    await _sendMessage(chatId, catalogText, catalogMarkup, botToken);
   }
 }
 
-async function renderRestockMenu(chatId: number, messageId: number) {
+async function _renderRestockMenu(chatId: number, messageId: number, isBotCabang: boolean = false, botTag: string = 'main', botToken: string = BOT_USER_TOKEN) {
   const productsData = await redis.get('autoorder_products');
   let products = safeJsonParse<Product[]>(productsData, []);
 
-  if (IS_BOT_CABANG) {
+  if (isBotCabang) {
     products = products.filter((p: any) => p.isActiveBot2 !== false);
   }
 
   const outOfStockProducts = products.filter((p: any) => getProductStock(p, products) === 0);
 
   if (outOfStockProducts.length === 0) {
-    await editMessageText(
+    await _editMessageText(
       chatId,
       messageId,
       `✅ Semua produk saat ini sedang tersedia! Silakan cek menu <b>STOK</b> untuk melakukan pembelian.`,
-      { inline_keyboard: [[{ text: '🔙 Kembali ke List Produk', callback_data: 'show_list' }]] }
+      { inline_keyboard: [[{ text: '🔙 Kembali ke List Produk', callback_data: 'show_list' }]] },
+      botToken
     );
     return;
   }
 
   const subChecks = await Promise.all(
-    outOfStockProducts.map((p: any) => redis.sismember(`restock_subs:${BOT_TAG}:${p.id}`, String(chatId)))
+    outOfStockProducts.map((p: any) => redis.sismember(`restock_subs:${botTag}:${p.id}`, String(chatId)))
   );
 
   const inline_keyboard = outOfStockProducts.map((p: any, idx: number) => {
@@ -213,20 +213,20 @@ async function renderRestockMenu(chatId: number, messageId: number) {
   inline_keyboard.push([{ text: '🔙 Kembali ke List Produk', callback_data: 'show_list' }]);
 
   const text = `📬 <b>NOTIFIKASI</b>\n\nPilih produk yang sedang kosong di bawah ini untuk mengabari kamu otomatis saat produk tersedia atau pilih kembali produk untuk mengedit notifikasi:`;
-  await editMessageText(chatId, messageId, text, { inline_keyboard });
+  await _editMessageText(chatId, messageId, text, { inline_keyboard }, botToken);
 }
 
-async function renderConfirmation(chatId: number, messageId: number, productId: string, qty: number) {
+async function _renderConfirmation(chatId: number, messageId: number, productId: string, qty: number, isBotCabang: boolean = false, botToken: string = BOT_USER_TOKEN) {
   const productsData = await redis.get('autoorder_products');
   let products = safeJsonParse<Product[]>(productsData, []);
 
   const product = products.find((p: any) => String(p.id) === String(productId));
 
-  if (!product) { await editMessageText(chatId, messageId, "❌ Produk tidak ditemukan."); return; }
+  if (!product) { await _editMessageText(chatId, messageId, "❌ Produk tidak ditemukan.", undefined, botToken); return; }
 
   const totalStock = getProductStock(product, products);
   
-  const finalPrice = IS_BOT_CABANG ? (product.priceBot2 || product.price || 0) : (product.price || 0);
+  const finalPrice = isBotCabang ? (product.priceBot2 || product.price || 0) : (product.price || 0);
   const totalPrice = finalPrice * qty;
 
   let text = `🧾 <b>KONFIRMASI PESANAN</b>\n\nProduk: <b>${product.name}</b>\nStok Tersedia: <b>${totalStock} unit</b>\nJumlah Beli: <b>${qty} unit</b>\nTotal Harga: <b>Rp ${totalPrice.toLocaleString('id-ID')}</b>`;
@@ -247,12 +247,24 @@ async function renderConfirmation(chatId: number, messageId: number, productId: 
   
   inline_keyboard.push([{ text: '🔙 Kembali', callback_data: 'show_stok' }]);
 
-  await editMessageText(chatId, messageId, text, { inline_keyboard });
+  await _editMessageText(chatId, messageId, text, { inline_keyboard }, botToken);
 }
 
 // --- MAIN WEBHOOK ---
 export async function POST(req: Request) {
   try {
+    const url = new URL(req.url);
+    const IS_BOT_CABANG = url.searchParams.get('bot') === 'cabang';
+    const BOT_TAG = IS_BOT_CABANG ? 'cabang' : 'main';
+    const ACTIVE_BOT_TOKEN = IS_BOT_CABANG ? BOT_CABANG_TOKEN : BOT_USER_TOKEN;
+
+    const sendMessage = (chatId: number, text: string, replyMarkup?: any, token: string = ACTIVE_BOT_TOKEN) => _sendMessage(chatId, text, replyMarkup, token);
+    const sendPhoto = (chatId: number, photo: string, caption: string, replyMarkup?: any, token: string = ACTIVE_BOT_TOKEN) => _sendPhoto(chatId, photo, caption, replyMarkup, token);
+    const editMessageText = (chatId: number, messageId: number, text: string, replyMarkup?: any, token: string = ACTIVE_BOT_TOKEN) => _editMessageText(chatId, messageId, text, replyMarkup, token);
+    const renderCatalog = (chatId: number, messageId?: number, filterInStock: boolean = false) => _renderCatalog(chatId, messageId, filterInStock, IS_BOT_CABANG, ACTIVE_BOT_TOKEN);
+    const renderRestockMenu = (chatId: number, messageId: number) => _renderRestockMenu(chatId, messageId, IS_BOT_CABANG, BOT_TAG, ACTIVE_BOT_TOKEN);
+    const renderConfirmation = (chatId: number, messageId: number, productId: string, qty: number) => _renderConfirmation(chatId, messageId, productId, qty, IS_BOT_CABANG, ACTIVE_BOT_TOKEN);
+
     const body = await req.json();
 
     // Cegah Telegram webhook retry memproses update_id yang sama dua kali
@@ -342,8 +354,8 @@ export async function POST(req: Request) {
         }
 
         await redis.sadd(`restock_subs:${BOT_TAG}:${product.id}`, String(chatId));
-        if (BOT_USER_TOKEN) {
-          await redis.set(`restock_bot_token:${BOT_TAG}`, BOT_USER_TOKEN);
+        if (ACTIVE_BOT_TOKEN) {
+          await redis.set(`restock_bot_token:${BOT_TAG}`, ACTIVE_BOT_TOKEN);
         }
 
         await editMessageText(
@@ -457,7 +469,7 @@ export async function POST(req: Request) {
           order.status = 'EXPIRED';
           await redis.set(`order:${orderId}`, JSON.stringify(order));
 
-          await fetch(`https://api.telegram.org/bot${BOT_USER_TOKEN}/deleteMessage`, {
+          await fetch(`https://api.telegram.org/bot${ACTIVE_BOT_TOKEN}/deleteMessage`, {
               method: 'POST',
               headers: {'Content-Type': 'application/json'},
               body: JSON.stringify({ chat_id: chatId, message_id: messageId })
@@ -518,8 +530,10 @@ export async function POST(req: Request) {
           order.status = 'EXPIRED';
           await redis.set(`order:${orderId}`, JSON.stringify(order));
 
+          const orderBotToken = order.botToken || ACTIVE_BOT_TOKEN;
+
           if (order.chatId && order.qrisMsgId) {
-              await fetch(`https://api.telegram.org/bot${BOT_USER_TOKEN}/deleteMessage`, {
+              await fetch(`https://api.telegram.org/bot${orderBotToken}/deleteMessage`, {
                   method: 'POST',
                   headers: {'Content-Type': 'application/json'},
                   body: JSON.stringify({ chat_id: order.chatId, message_id: order.qrisMsgId })
@@ -528,7 +542,7 @@ export async function POST(req: Request) {
 
           if (order.chatId) {
               const expiredMsg = `PESANAN DIBATALKAN\nRef ID: <code>${orderId}</code>\n\nKamu tidak lagi dapat membayar tagihan ini. Jika Kamu ingin membeli, silahkan lakukan pembelian ulang.\n\n(n.) Uang akan dikembalikan dan biaya akan dipotong oleh developer sesuai kebijakan jika Kamu tetap membayar tagihan yang sudah kedaluwarsa.`;
-              await sendMessage(order.chatId, expiredMsg);
+              await sendMessage(order.chatId, expiredMsg, undefined, orderBotToken);
           }
 
           const adminCancelMsg = `<b>PESANAN DIBATALKAN (OLEH ADMIN)</b>\n\n<b>REF:</b> ${orderId}\n\n🛍️ <b>Rincian Produk</b>\nNama: ${product?.name || '-'}\nKuantitas: ${order.qty}\nSKU: ${order.skuId}\nHarga: Rp ${Number(order.price).toLocaleString('id-ID')}\nTotal Harga: Rp ${Number(order.totalPrice).toLocaleString('id-ID')}\nMetode Pembayaran: QRIS\n\n👤 <b>Rincian Pembeli</b>\nId telegram: <code>${order.buyerUsername?.replace('tg_', '')}</code>\nUsername: ${order.username ? '@'+order.username : '-'}\nNama: ${order.buyerName || '-'}\nEmail: ${order.buyerEmail || '-'}\nNomor Whatsapp: ${order.buyerWa || '-'}`;
@@ -648,7 +662,7 @@ export async function POST(req: Request) {
               await sendInvoiceMessage(ADMIN_IDS[0], outOfStockMsg);
             }
             
-            await fetch(`https://api.telegram.org/bot${BOT_USER_TOKEN}/deleteMessage`, { 
+            await fetch(`https://api.telegram.org/bot${ACTIVE_BOT_TOKEN}/deleteMessage`, { 
                 method: 'POST', 
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({ chat_id: chatId, message_id: messageId }) 
@@ -723,7 +737,7 @@ export async function POST(req: Request) {
           const qrisCaption = `Menunggu Pembayaran\n\nsilahkan bayar tagihan ini pada metode pembayaran yang mendukung QRIS\n\nProduk: <b>${product.name}</b>\nKuantitas: <b>${qty} unit</b>\nTotal Bayar: <b>Rp ${Number(finalAmount).toLocaleString('id-ID')}</b>\n\nRef ID: ${orderId}\nKadaluarsa pada: ${expireTimeStr}`;
           const qrisMarkup = { inline_keyboard: [[{ text: 'Batalkan', callback_data: `cancel_order:${orderId}` }]] };
 
-          await fetch(`https://api.telegram.org/bot${BOT_USER_TOKEN}/deleteMessage`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ chat_id: chatId, message_id: messageId }) });
+          await fetch(`https://api.telegram.org/bot${ACTIVE_BOT_TOKEN}/deleteMessage`, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ chat_id: chatId, message_id: messageId }) });
           
           let qrisMsgRes = await sendPhoto(chatId, qrisImg, qrisCaption, qrisMarkup);
           if (!qrisMsgRes.ok) {
@@ -749,7 +763,7 @@ export async function POST(req: Request) {
             snk: product.snk,
             notes: product.notes,
             chatId: chatId,
-            botToken: BOT_USER_TOKEN
+            botToken: ACTIVE_BOT_TOKEN
           }));
           
           const domain = process.env.NEXT_PUBLIC_APP_URL || 'https://spideyy.site'; 
@@ -851,7 +865,7 @@ export async function POST(req: Request) {
             const batch = userList.slice(i, i + BATCH_SIZE);
             const results = await Promise.allSettled(
               batch.map(async (targetId) => {
-                const res = await fetch(`https://api.telegram.org/bot${BOT_USER_TOKEN}/copyMessage`, {
+                const res = await fetch(`https://api.telegram.org/bot${ACTIVE_BOT_TOKEN}/copyMessage`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -910,7 +924,7 @@ export async function POST(req: Request) {
           
           let botName = 'Bot Auto Order';
           try {
-            const botInfoRes = await fetch(`https://api.telegram.org/bot${BOT_USER_TOKEN}/getMe`);
+            const botInfoRes = await fetch(`https://api.telegram.org/bot${ACTIVE_BOT_TOKEN}/getMe`);
             const botInfo = await botInfoRes.json();
             if (botInfo.ok && botInfo.result.username) {
               botName = `@${botInfo.result.username}`;
