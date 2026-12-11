@@ -121,6 +121,27 @@ export async function POST(req: Request) {
     const products = typeof productsData === 'string' ? JSON.parse(productsData) : (productsData || []);
     const product = products.find((p: any) => String(p.id) === String(order.productId)) || { name: 'Produk' };
 
+    // Catat riwayat penjualan untuk sinkronisasi ke Dashboard (ops.spideyy.site)
+    if (firstTime) {
+      const paidAt = new Date().toISOString();
+      order.paidAt = paidAt;
+      await redis.set(`order:${order_id}`, JSON.stringify(order));
+
+      await redis.lpush(
+        'autoorder_sales',
+        JSON.stringify({
+          orderId: order_id,
+          date: paidAt,
+          productId: order.productId,
+          categoryName: product.name || 'Produk',
+          qty: Number(order.qty) || 1,
+          price: Number(order.price) || 0,
+          totalPrice: Number(order.totalPrice) || paidAmount,
+          skuId: order.skuId || '-',
+        })
+      );
+    }
+
     const targetProduct = product.masterId ? products.find((p: any) => String(p.id) === String(product.masterId)) : product;
 
     // A. Kirim Produk ke User
